@@ -114,7 +114,7 @@
       let readChecksum = 0;
       for (let b = 0; b < 4; b++) readChecksum = (readChecksum << 1) | bits[20 + b];
 
-      const calcChecksum = (num + Math.floor(num / 100) + Math.floor(num / 10000)) % 16;
+      const calcChecksum = (num + Math.floor(num / 100) + Math.floor(num / 10000)) % 15;
       return calcChecksum === readChecksum ? num : null;
     }
 
@@ -170,8 +170,10 @@
         return ones >= arr.length / 2 ? 1 : 0;
       });
 
-      // Self-healing: test all 2^k combinations of any missing bins (up to 4 missing) against checksum
+      // Step 1: Direct check
       let recoveredNum = checkBitsValid(baseBits);
+
+      // Step 2: Recover up to 4 missing (0-vote) bins
       if (recoveredNum === null && missingIndices.length > 0 && missingIndices.length <= 4) {
         const combos = 1 << missingIndices.length;
         for (let mask = 1; mask < combos; mask++) {
@@ -180,10 +182,17 @@
             candidate[missingIndices[m]] = (mask >> m) & 1;
           }
           const valid = checkBitsValid(candidate);
-          if (valid !== null) {
-            recoveredNum = valid;
-            break;
-          }
+          if (valid !== null) { recoveredNum = valid; break; }
+        }
+      }
+
+      // Step 3: Single-bit error correction (flips any 1 misread bit across all 24 bins)
+      if (recoveredNum === null) {
+        for (let flip = 0; flip < 24; flip++) {
+          const candidate = [...baseBits];
+          candidate[flip] ^= 1;
+          const valid = checkBitsValid(candidate);
+          if (valid !== null) { recoveredNum = valid; break; }
         }
       }
 

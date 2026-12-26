@@ -114,7 +114,7 @@
       let readChecksum = 0;
       for (let b = 0; b < 4; b++) readChecksum = (readChecksum << 1) | bits[20 + b];
 
-      const calcChecksum = (num + Math.floor(num / 100) + Math.floor(num / 10000)) % 15;
+      const calcChecksum = (num * 7 + Math.floor(num / 100) * 3 + Math.floor(num / 10000)) % 13;
       return calcChecksum === readChecksum ? num : null;
     }
 

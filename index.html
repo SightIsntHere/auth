@@ -40,11 +40,11 @@
       background: rgba(56, 189, 248, 0.08);
     }
     #result {
-      font-size: 1.45rem;
+      font-size: 1.55rem;
       font-weight: 700;
       color: #38bdf8;
       margin-top: 20px;
-      letter-spacing: 0.5px;
+      letter-spacing: 1.5px;
     }
     #status { font-size: 0.9rem; color: #8b949e; margin-top: 6px; }
     canvas {
@@ -70,7 +70,6 @@
   <div id="status"></div>
   <canvas id="canvas"></canvas>
   <script>
-    const CHARSET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
     const dropzone = document.getElementById("dropzone");
     const fileInput = document.getElementById("fileInput");
     const canvas = document.getElementById("canvas");
@@ -111,45 +110,47 @@
       const { width, height } = canvas;
       const data = ctx.getImageData(0, 0, width, height).data;
 
-      let maxG = 1, maxB = 1;
+      let maxB = 1;
       for (let i = 0; i < data.length; i += 4) {
-        const r = data[i], g = data[i + 1], b = data[i + 2];
-        if (b > 100 && g > 85 && r < 170) {
-          if (g > maxG) maxG = g;
-          if (b > maxB) maxB = b;
-        }
+        if (data[i + 2] > maxB) maxB = data[i + 2];
       }
+      const scale = 255 / maxB;
+      const votes = Array.from({ length: 24 }, () => []);
 
-      const scaleG = 255 / maxG;
-      const scaleB = 255 / maxB;
-      const votes = Array.from({ length: 64 }, () => []);
-
-      for (let y = 1; y < height - 1; y++) {
-        for (let x = 1; x < width - 1; x++) {
+      for (let y = 2; y < height - 2; y++) {
+        for (let x = 2; x < width - 2; x++) {
           const idx = (y * width + x) * 4;
-          const r = data[idx] * scaleG;
-          const g = data[idx + 1] * scaleG;
-          const b = data[idx + 2] * scaleB;
+          const r = data[idx] * scale;
+          const g = data[idx + 1] * scale;
+          const b = data[idx + 2] * scale;
 
-          // Match encoded stars (Red <= 165, Blue >= 105, Green >= 80)
-          if (g < 80 || b < 105 || r > 165) continue;
+          // Skip dark background & pure white (255,255,255) center anchor
+          if (b < 45 || (r > 240 && g > 240 && b > 240)) continue;
 
-          const lum = data[idx + 1] + data[idx + 2];
-          const topLum = data[((y - 1) * width + x) * 4 + 1] + data[((y - 1) * width + x) * 4 + 2];
-          const botLum = data[((y + 1) * width + x) * 4 + 1] + data[((y + 1) * width + x) * 4 + 2];
-          const leftLum = data[(y * width + (x - 1)) * 4 + 1] + data[(y * width + (x - 1)) * 4 + 2];
-          const rightLum = data[(y * width + (x + 1)) * 4 + 1] + data[(y * width + (x + 1)) * 4 + 2];
+          const lum = r + g + b;
+          let minNeighbor = Infinity;
+          let isPeak = true;
 
-          if (lum < topLum || lum < botLum || lum < leftLum || lum < rightLum) continue;
-          if (lum - Math.min(topLum, botLum, leftLum, rightLum) < 22) continue;
+          for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+              if (dx === 0 && dy === 0) continue;
+              const nIdx = ((y + dy) * width + (x + dx)) * 4;
+              const nLum = (data[nIdx] + data[nIdx + 1] + data[nIdx + 2]) * scale;
+              if (nLum > lum) { isPeak = false; break; }
+              if (nLum < minNeighbor) minNeighbor = nLum;
+            }
+            if (!isPeak) break;
+          }
 
-          // Wide step-20 decoding: Red (10..150, step 20) & Blue (115..255, step 20)
-          const high3 = Math.min(7, Math.max(0, Math.round((r - 10) / 20)));
-          const low3 = Math.min(7, Math.max(0, Math.round((b - 115) / 20)));
-          const bitIdx = high3 * 8 + low3;
+          if (!isPeak || lum - minNeighbor < 85) continue;
 
-          // Green: 95 (bit 0) vs 245 (bit 1) -> midpoint 170
-          votes[bitIdx].push(g > 170 ? 1 : 0);
+          // 24-bin decoding: rIdx (0..2 -> Red 20,115,210), bIdx (0..7 -> Blue 60..249)
+          const rIdx = Math.min(2, Math.max(0, Math.round((r - 20) / 95)));
+          const bIdx = Math.min(7, Math.max(0, Math.round((b - 60) / 27)));
+          const bitIdx = bIdx * 3 + rIdx;
+
+          // Green: 85 (bit 0) vs 245 (bit 1) -> midpoint 165
+          votes[bitIdx].push(g > 165 ? 1 : 0);
         }
       }
 
@@ -160,21 +161,17 @@
         return ones >= arr.length / 2 ? 1 : 0;
       });
 
-      let key = "";
-      let calcChecksum = 0;
-      for (let c = 0; c < 10; c++) {
-        let val = 0;
-        for (let b = 0; b < 6; b++) val = (val << 1) | bits[c * 6 + b];
-        calcChecksum = (calcChecksum + val) % 16;
-        key += CHARSET[val] || "?";
-      }
+      let num = 0;
+      for (let b = 0; b < 20; b++) num = (num << 1) | bits[b];
 
       let readChecksum = 0;
-      for (let b = 0; b < 4; b++) readChecksum = (readChecksum << 1) | bits[60 + b];
+      for (let b = 0; b < 4; b++) readChecksum = (readChecksum << 1) | bits[20 + b];
 
-      const formatted = `${key.slice(0, 5)}-${key.slice(5)}`;
-      resultEl.textContent = `Decoded Key: ${formatted}`;
-      statusEl.textContent = `Checksum: ${calcChecksum === readChecksum ? "VALID ✓" : "MISMATCH ✗"} | Missing bins: ${missing}/64 | Scale: ${scaleG.toFixed(2)}x`;
+      const calcChecksum = (num + Math.floor(num / 100) + Math.floor(num / 10000)) % 16;
+      const padded = String(num).padStart(6, "0");
+
+      resultEl.textContent = `Decoded Code: ${padded}`;
+      statusEl.textContent = `Checksum: ${calcChecksum === readChecksum ? "VALID ✓" : "MISMATCH ✗"} | Missing bins: ${missing}/24 | Scale: ${scale.toFixed(2)}x`;
     }
   </script>
 </body>

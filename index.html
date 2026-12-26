@@ -124,8 +124,8 @@
           const g = data[idx + 1] * scale;
           const b = data[idx + 2] * scale;
 
-          // Skip dark background & pure white (255,255,255) center anchor
-          if (b < 45 || (r > 240 && g > 240 && b > 240)) continue;
+          // Match ONLY cool blue/cyan data stars (r <= 105, b >= 125, g >= 95 -> ignores 100% of mist!)
+          if (r > 105 || b < 125 || g < 95) continue;
 
           const lum = r + g + b;
           let minNeighbor = Infinity;
@@ -142,15 +142,15 @@
             if (!isPeak) break;
           }
 
-          if (!isPeak || lum - minNeighbor < 85) continue;
+          if (!isPeak || lum - minNeighbor < 45) continue;
 
-          // 24-bin decoding: rIdx (0..2 -> Red 20,115,210), bIdx (0..7 -> Blue 60..249)
-          const rIdx = Math.min(2, Math.max(0, Math.round((r - 20) / 95)));
-          const bIdx = Math.min(7, Math.max(0, Math.round((b - 60) / 27)));
+          // rIdx (0..2 -> Red 10, 45, 80), bIdx (0..7 -> Blue 143..255, step 16)
+          const rIdx = Math.min(2, Math.max(0, Math.round((r - 10) / 35)));
+          const bIdx = Math.min(7, Math.max(0, Math.round((b - 143) / 16)));
           const bitIdx = bIdx * 3 + rIdx;
 
-          // Green: 85 (bit 0) vs 245 (bit 1) -> midpoint 165
-          votes[bitIdx].push(g > 165 ? 1 : 0);
+          // Green: 115 (bit 0) vs 245 (bit 1) -> midpoint 180
+          votes[bitIdx].push(g > 180 ? 1 : 0);
         }
       }
 

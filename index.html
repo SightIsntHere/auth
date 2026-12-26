@@ -114,7 +114,7 @@
       let maxG = 1, maxB = 1;
       for (let i = 0; i < data.length; i += 4) {
         const r = data[i], g = data[i + 1], b = data[i + 2];
-        if (b > 110 && g > 95 && r < 110) {
+        if (b > 110 && g > 95 && r < 125) {
           if (g > maxG) maxG = g;
           if (b > maxB) maxB = b;
         }
@@ -131,7 +131,7 @@
           const g = data[idx + 1] * scaleG;
           const b = data[idx + 2] * scaleB;
 
-          if (g < 120 || b < 135 || r > 110) continue;
+          if (g < 120 || b < 135 || r > 125) continue;
 
           const lum = data[idx + 1] + data[idx + 2];
           const topLum = data[((y - 1) * width + x) * 4 + 1] + data[((y - 1) * width + x) * 4 + 2];
@@ -145,7 +145,7 @@
           const high3 = Math.min(7, Math.max(0, Math.round((g - 129) / 18)));
           const low3 = Math.min(7, Math.max(0, Math.round((b - 143) / 16)));
           const bitIdx = high3 * 8 + low3;
-          votes[bitIdx].push(r > 42 ? 1 : 0);
+          votes[bitIdx].push(r > 62 ? 1 : 0);
         }
       }
 

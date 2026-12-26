@@ -106,6 +106,18 @@
       img.src = URL.createObjectURL(blob);
     }
 
+    function checkBitsValid(bits) {
+      let num = 0;
+      for (let b = 0; b < 20; b++) num = (num << 1) | bits[b];
+      if (num > 999999) return null;
+
+      let readChecksum = 0;
+      for (let b = 0; b < 4; b++) readChecksum = (readChecksum << 1) | bits[20 + b];
+
+      const calcChecksum = (num + Math.floor(num / 100) + Math.floor(num / 10000)) % 16;
+      return calcChecksum === readChecksum ? num : null;
+    }
+
     function decodeCanvas() {
       const { width, height } = canvas;
       const data = ctx.getImageData(0, 0, width, height).data;
@@ -151,24 +163,39 @@
         }
       }
 
-      let missing = 0;
-      const bits = votes.map((arr) => {
-        if (arr.length === 0) { missing++; return 0; }
+      const missingIndices = [];
+      const baseBits = votes.map((arr, idx) => {
+        if (arr.length === 0) { missingIndices.push(idx); return 0; }
         const ones = arr.filter((v) => v === 1).length;
         return ones >= arr.length / 2 ? 1 : 0;
       });
 
-      let num = 0;
-      for (let b = 0; b < 20; b++) num = (num << 1) | bits[b];
+      // Self-healing: test all 2^k combinations of any missing bins (up to 4 missing) against checksum
+      let recoveredNum = checkBitsValid(baseBits);
+      if (recoveredNum === null && missingIndices.length > 0 && missingIndices.length <= 4) {
+        const combos = 1 << missingIndices.length;
+        for (let mask = 1; mask < combos; mask++) {
+          const candidate = [...baseBits];
+          for (let m = 0; m < missingIndices.length; m++) {
+            candidate[missingIndices[m]] = (mask >> m) & 1;
+          }
+          const valid = checkBitsValid(candidate);
+          if (valid !== null) {
+            recoveredNum = valid;
+            break;
+          }
+        }
+      }
 
-      let readChecksum = 0;
-      for (let b = 0; b < 4; b++) readChecksum = (readChecksum << 1) | bits[20 + b];
+      const finalNum = recoveredNum !== null ? recoveredNum : (() => {
+        let n = 0;
+        for (let b = 0; b < 20; b++) n = (n << 1) | baseBits[b];
+        return n;
+      })();
 
-      const calcChecksum = (num + Math.floor(num / 100) + Math.floor(num / 10000)) % 16;
-      const padded = String(num).padStart(6, "0");
-
+      const padded = String(finalNum).padStart(6, "0");
       resultEl.textContent = `Decoded Code: ${padded}`;
-      statusEl.textContent = `Checksum: ${calcChecksum === readChecksum ? "VALID ✓" : "MISMATCH ✗"} | Missing bins: ${missing}/24 | Scale: ${scale.toFixed(2)}x`;
+      statusEl.textContent = `Checksum: ${recoveredNum !== null ? "VALID ✓" : "MISMATCH ✗"} | Recovered bins: ${missingIndices.length}/24`;
     }
   </script>
 </body>

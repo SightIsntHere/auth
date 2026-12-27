@@ -237,9 +237,9 @@
       if (num > 999999) return null;
 
       let readChecksum = 0;
-      for (let b = 0; b < 10; b++) readChecksum = (readChecksum << 1) | bits[20 + b];
+      for (let b = 0; b < 4; b++) readChecksum = (readChecksum << 1) | bits[20 + b];
 
-      const calcChecksum = (num * 31 + Math.floor(num / 100) * 17 + Math.floor(num / 10000) * 7) % 997;
+      const calcChecksum = (num * 7 + Math.floor(num / 100) * 3 + Math.floor(num / 10000)) % 13;
       return calcChecksum === readChecksum ? num : null;
     }
 
@@ -247,90 +247,91 @@
       const { width, height } = canvas;
       const data = ctx.getImageData(0, 0, width, height).data;
 
-      let maxB = 1;
-      for (let i = 0; i < data.length; i += 4) {
-        if (data[i + 2] > maxB) maxB = data[i + 2];
+      // 1. Locate North (Green-Cyan: G > 190, R < 90) & South (Amber: R > 190, B < 80) pole anchors
+      let nX = 0, nY = 0, nW = 0;
+      let sX = 0, sY = 0, sW = 0;
+
+      for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+          const i = (y * width + x) * 4;
+          const r = data[i], g = data[i + 1], b = data[i + 2];
+
+          if (g > 185 && r < 95 && b > 85 && b < 195) {
+            const w = g - r;
+            nX += x * w; nY += y * w; nW += w;
+          } else if (r > 185 && g > 95 && b < 85) {
+            const w = r - b;
+            sX += x * w; sY += y * w; sW += w;
+          }
+        }
       }
-      const scale = 255 / maxB;
-      const votes = Array.from({ length: 30 }, () => []);
 
-      for (let y = 2; y < height - 2; y++) {
-        for (let x = 2; x < width - 2; x++) {
-          const idx = (y * width + x) * 4;
-          const r = data[idx] * scale;
-          const g = data[idx + 1] * scale;
-          const b = data[idx + 2] * scale;
+      if (nW === 0 || sW === 0) {
+        showError();
+        return;
+      }
 
-          if (r > 130 || b < 130 || g < 95) continue;
+      nX /= nW; nY /= nW;
+      sX /= sW; sY /= sW;
 
-          const lum = r + g + b;
-          let minNeighbor = Infinity;
-          let isPeak = true;
+      // Exact center, scale (pole distance = 1.76 * R), and rotation angle!
+      const cx = (nX + sX) * 0.5;
+      const cy = (nY + sY) * 0.5;
+      const dx = nX - sX;
+      const dy = -(nY - sY); // Invert Y so +Y is up like Roblox
+      const poleDist = Math.hypot(dx, dy);
+      const sphereR = poleDist / 1.76;
+      const rotAngle = Math.atan2(dy, dx) - Math.PI * 0.5;
 
-          for (let dy = -1; dy <= 1; dy++) {
-            for (let dx = -1; dx <= 1; dx++) {
-              if (dx === 0 && dy === 0) continue;
-              const nIdx = ((y + dy) * width + (x + dx)) * 4;
-              const nLum = (data[nIdx] + data[nIdx + 1] + data[nIdx + 2]) * scale;
-              if (nLum > lum) { isPeak = false; break; }
-              if (nLum < minNeighbor) minNeighbor = nLum;
+      // 2. Sample brightness inside each of the 24 un-rotated nebula pockets
+      const patchR = Math.max(2, Math.round(sphereR * 0.085));
+      const scores = new Array(24).fill(0);
+
+      for (let bitIdx = 0; bitIdx < 24; bitIdx++) {
+        const isInner = bitIdx < 8;
+        const ringCount = isInner ? 8 : 16;
+        const slotIdx = isInner ? bitIdx : bitIdx - 8;
+        const rNorm = isInner ? 0.42 : 0.74;
+        const baseAngle = ((slotIdx + (isInner ? 0.25 : 0.5)) / ringCount) * Math.PI * 2;
+        const worldAngle = baseAngle + rotAngle;
+
+        const px = Math.round(cx + Math.cos(worldAngle) * rNorm * sphereR);
+        const py = Math.round(cy - Math.sin(worldAngle) * rNorm * sphereR);
+
+        let sum = 0, count = 0;
+        for (let oy = -patchR; oy <= patchR; oy++) {
+          for (let ox = -patchR; ox <= patchR; ox++) {
+            const sx = px + ox, sy = py + oy;
+            if (sx >= 0 && sy >= 0 && sx < width && sy < height) {
+              const i = (sy * width + sx) * 4;
+              sum += data[i] + data[i + 1] + data[i + 2];
+              count++;
             }
-            if (!isPeak) break;
           }
-
-          if (!isPeak || lum - minNeighbor < 25) continue;
-
-          const rIdx = Math.min(2, Math.max(0, Math.round((r - 10) / 35)));
-          const bIdx = Math.min(9, Math.max(0, Math.round((b - 147) / 12)));
-          const bitIdx = bIdx * 3 + rIdx;
-          votes[bitIdx].push(g > 180 ? 1 : 0);
         }
+        scores[bitIdx] = count > 0 ? sum / count : 0;
       }
 
-      const missingIndices = [];
-      const baseBits = votes.map((arr, idx) => {
-        if (arr.length === 0) { missingIndices.push(idx); return 0; }
-        const ones = arr.filter((v) => v === 1).length;
-        return ones >= arr.length / 2 ? 1 : 0;
-      });
+      // Normalize inner (0..7) and outer (8..23) rings separately so center glow doesn't bias inner ring
+      const bits = new Array(24).fill(0);
+      const innerMid = ([...scores.slice(0, 8)].sort((a, b) => a - b)[3] + [...scores.slice(0, 8)].sort((a, b) => a - b)[4]) * 0.5;
+      const outerMid = ([...scores.slice(8, 24)].sort((a, b) => a - b)[7] + [...scores.slice(8, 24)].sort((a, b) => a - b)[8]) * 0.5;
 
-      let recoveredNum = checkBitsValid(baseBits);
+      for (let i = 0; i < 8; i++) bits[i] = scores[i] > innerMid ? 1 : 0;
+      for (let i = 8; i < 24; i++) bits[i] = scores[i] > outerMid ? 1 : 0;
 
-      if (recoveredNum === null && missingIndices.length > 0 && missingIndices.length <= 5) {
-        const combos = 1 << missingIndices.length;
-        for (let mask = 1; mask < combos; mask++) {
-          const candidate = [...baseBits];
-          for (let m = 0; m < missingIndices.length; m++) {
-            candidate[missingIndices[m]] = (mask >> m) & 1;
-          }
-          const valid = checkBitsValid(candidate);
+      let recoveredNum = checkBitsValid(bits);
+      if (recoveredNum === null) {
+        for (let flip = 0; flip < 24; flip++) {
+          const cand = [...bits];
+          cand[flip] ^= 1;
+          const valid = checkBitsValid(cand);
           if (valid !== null) { recoveredNum = valid; break; }
         }
       }
 
-      if (recoveredNum === null) {
-        for (let i = 0; i < 30; i++) {
-          const candidate = [...baseBits];
-          candidate[i] ^= 1;
-          const valid = checkBitsValid(candidate);
-          if (valid !== null) { recoveredNum = valid; break; }
-        }
-      }
-
-      if (recoveredNum === null) {
-        for (let i = 0; i < 29 && recoveredNum === null; i++) {
-          for (let j = i + 1; j < 30; j++) {
-            const candidate = [...baseBits];
-            candidate[i] ^= 1;
-            candidate[j] ^= 1;
-            const valid = checkBitsValid(candidate);
-            if (valid !== null) { recoveredNum = valid; break; }
-          }
-        }
-      }
-
-      statusCard.style.display = "block";
       if (recoveredNum !== null) {
+        statusCard.style.display = "block";
         orbDot.className = "orb-dot verified";
         statusCard.classList.remove("invalid");
         badgeTitle.textContent = "Official Copy Verified";
@@ -338,12 +339,17 @@
         codeRow.style.display = "flex";
         errorMsg.style.display = "none";
       } else {
-        orbDot.className = "orb-dot error";
-        statusCard.classList.add("invalid");
-        badgeTitle.textContent = "Verification Failed";
-        codeRow.style.display = "none";
-        errorMsg.style.display = "block";
+        showError();
       }
+    }
+
+    function showError() {
+      statusCard.style.display = "block";
+      orbDot.className = "orb-dot error";
+      statusCard.classList.add("invalid");
+      badgeTitle.textContent = "Verification Failed";
+      codeRow.style.display = "none";
+      errorMsg.style.display = "block";
     }
   </script>
 </body>

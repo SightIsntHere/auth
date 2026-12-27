@@ -247,7 +247,35 @@
       const { width, height } = canvas;
       const data = ctx.getImageData(0, 0, width, height).data;
 
-      // 1. Locate North (Green-Cyan: G > 190, R < 90) & South (Amber: R > 190, B < 80) pole anchors
+      // 1. Estimate true 3D sphere radius from overall bright stardust distribution
+      let sumW = 0, sumX = 0, sumY = 0;
+      for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+          const i = (y * width + x) * 4;
+          const lum = data[i] * 0.5 + data[i + 1] * 0.8 + data[i + 2];
+          if (lum > 110) {
+            const w = lum - 110;
+            sumW += w; sumX += x * w; sumY += y * w;
+          }
+        }
+      }
+      if (sumW === 0) { showError(); return; }
+      const estCx = sumX / sumW;
+      const estCy = sumY / sumW;
+
+      const radii = [];
+      for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+          const i = (y * width + x) * 4;
+          if (data[i] + data[i + 1] + data[i + 2] > 280) {
+            radii.push(Math.hypot(x - estCx, y - estCy));
+          }
+        }
+      }
+      radii.sort((a, b) => a - b);
+      const trueR = radii[Math.floor(radii.length * 0.86)] || Math.min(width, height) * 0.32;
+
+      // 2. Locate North (10, 255, 240) & South (250, 20, 255) micro-anchors
       let nX = 0, nY = 0, nW = 0;
       let sX = 0, sY = 0, sW = 0;
 
@@ -256,35 +284,40 @@
           const i = (y * width + x) * 4;
           const r = data[i], g = data[i + 1], b = data[i + 2];
 
-          if (g > 185 && r < 95 && b > 85 && b < 195) {
-            const w = g - r;
+          // North: very low Red (<= 45), high Green (>= 215), high Blue (>= 200)
+          if (r <= 45 && g >= 215 && b >= 200) {
+            const w = (g - r) + (b - r);
             nX += x * w; nY += y * w; nW += w;
-          } else if (r > 185 && g > 95 && b < 85) {
-            const w = r - b;
+          }
+          // South: high Red (>= 215), very low Green (<= 55), high Blue (>= 215)
+          else if (r >= 215 && g <= 55 && b >= 215) {
+            const w = (r - g) + (b - g);
             sX += x * w; sY += y * w; sW += w;
           }
         }
       }
 
-      if (nW === 0 || sW === 0) {
-        showError();
-        return;
-      }
-
+      if (nW === 0 || sW === 0) { showError(); return; }
       nX /= nW; nY /= nW;
       sX /= sW; sY /= sW;
 
-      // Exact center, scale (pole distance = 1.76 * R), and rotation angle!
+      // 3. Reconstruct 3D perspective basis vectors (upAxis & rightAxis)
       const cx = (nX + sX) * 0.5;
       const cy = (nY + sY) * 0.5;
-      const dx = nX - sX;
-      const dy = -(nY - sY); // Invert Y so +Y is up like Roblox
-      const poleDist = Math.hypot(dx, dy);
-      const sphereR = poleDist / 1.76;
-      const rotAngle = Math.atan2(dy, dx) - Math.PI * 0.5;
+      const vx = nX - sX;
+      const vy = nY - sY;
+      const projPoleLen = Math.hypot(vx, vy);
+      const fullPoleLen = 1.76 * trueR;
 
-      // 2. Sample brightness inside each of the 24 un-rotated nebula pockets
-      const patchR = Math.max(2, Math.round(sphereR * 0.085));
+      // Foreshortening ratio along the pole axis tells us the 3D X/Y tilt!
+      const tiltScale = Math.min(1, projPoleLen / Math.max(1, fullPoleLen));
+      const ux = vx / Math.max(1e-5, projPoleLen);
+      const uy = vy / Math.max(1e-5, projPoleLen);
+      // Perpendicular vector in screen space (90 deg clockwise from up vector)
+      const rx = -uy;
+      const ry = ux;
+
+      const patchR = Math.max(2, Math.round(trueR * 0.08));
       const scores = new Array(24).fill(0);
 
       for (let bitIdx = 0; bitIdx < 24; bitIdx++) {
@@ -292,11 +325,14 @@
         const ringCount = isInner ? 8 : 16;
         const slotIdx = isInner ? bitIdx : bitIdx - 8;
         const rNorm = isInner ? 0.42 : 0.74;
-        const baseAngle = ((slotIdx + (isInner ? 0.25 : 0.5)) / ringCount) * Math.PI * 2;
-        const worldAngle = baseAngle + rotAngle;
+        const angle = ((slotIdx + (isInner ? 0.25 : 0.5)) / ringCount) * Math.PI * 2;
 
-        const px = Math.round(cx + Math.cos(worldAngle) * rNorm * sphereR);
-        const py = Math.round(cy - Math.sin(worldAngle) * rNorm * sphereR);
+        // Local equatorial coordinates (lx, ly) projected onto 3D tilted basis
+        const lx = Math.cos(angle) * rNorm * trueR;
+        const ly = Math.sin(angle) * rNorm * trueR * tiltScale;
+
+        const px = Math.round(cx + rx * lx + ux * ly);
+        const py = Math.round(cy + ry * lx + uy * ly);
 
         let sum = 0, count = 0;
         for (let oy = -patchR; oy <= patchR; oy++) {
@@ -312,7 +348,6 @@
         scores[bitIdx] = count > 0 ? sum / count : 0;
       }
 
-      // Normalize inner (0..7) and outer (8..23) rings separately so center glow doesn't bias inner ring
       const bits = new Array(24).fill(0);
       const innerMid = ([...scores.slice(0, 8)].sort((a, b) => a - b)[3] + [...scores.slice(0, 8)].sort((a, b) => a - b)[4]) * 0.5;
       const outerMid = ([...scores.slice(8, 24)].sort((a, b) => a - b)[7] + [...scores.slice(8, 24)].sort((a, b) => a - b)[8]) * 0.5;
